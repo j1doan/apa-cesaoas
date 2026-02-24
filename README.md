@@ -67,7 +67,7 @@ What to do when browser opens:
 Resume from a specific row number:
 
 ```bash
-python upload_annual_reports.py --csv Book1.csv --start-row 26
+python upload_annual_reports.py --csv Book1.csv --start-row 67
 ```
 
 ## 5) Data rules built in
@@ -78,10 +78,19 @@ python upload_annual_reports.py --csv Book1.csv --start-row 26
     	- THEN **Internal-only**
 	- ELSE **External-only** 
 
+## 6) To upload attachments only
+
+Make sure the folder containing the attachments (e.g., promotional materials) in the same directory:
+
+```bash
+python upload_annual_reports.py --csv Book1.csv --attachments-only --pdf-dir UCSD_CFM_Promotional_Materials
+```
+
 ## 6) Useful options
 
 - `--start-row` continue from a specific row (1-based)
 - `--default-criterion` choose `D.1.1`, `D.1.2`, or `D.1.3` (default `D.1.1`)
+- `--attachments-only --pdf-dir` choose the folder containing the promotional materials
 - `--slow-ms` browser speed (higher = slower)
 
 ## 7) Keep these files

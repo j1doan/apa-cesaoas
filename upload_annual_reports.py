@@ -7,7 +7,7 @@ from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 from playwright.sync_api import sync_playwright
 
 
-URL_DEFAULT = "https://cesaoas.apa.org/cesaAnnualReport?id=CHANGE_THIS_ID_EVERY_YEAR"
+URL_DEFAULT = "https://cesaoas.apa.org/cesaAnnualReport?id=a5NUl000000MTo9MAG"
 INTERNAL_ONLY_ORG = "University of California San Diego, Center for Mindfulness"
 
 
@@ -150,6 +150,316 @@ def wait_for_annual_reports_ready(page, timeout_ms: int = 300000):
     )
 
 
+def close_files_modal_if_present(page):
+    files_modal = page.locator("#filesmodal")
+    if files_modal.count() == 0 or not files_modal.first.is_visible():
+        return
+
+    close_selectors = [
+        "button:has-text('Done managing files - close window')",
+        "input[value='Done managing files - close window']",
+        ".modal-footer button:has-text('Close')",
+        ".modal-footer input[value='Close']",
+        "#filesmodal .close",
+    ]
+    for selector in close_selectors:
+        close_btn = page.locator(selector)
+        if close_btn.count() > 0 and close_btn.first.is_visible():
+            close_btn.first.click()
+            try:
+                page.wait_for_selector("#filesmodal", state="hidden", timeout=8000)
+            except PlaywrightTimeoutError:
+                pass
+            break
+
+
+def wait_for_ui_unblocked(page, timeout_ms: int = 30000):
+    started = time.time()
+    timeout_sec = timeout_ms / 1000
+
+    while time.time() - started < timeout_sec:
+        spinner = page.locator("#parentSpinner")
+        spinner_visible = spinner.count() > 0 and spinner.first.is_visible()
+
+        block_ui = page.locator(".blockUI, .blockOverlay, .blockMsg")
+        block_ui_visible = block_ui.count() > 0 and block_ui.first.is_visible()
+
+        files_modal = page.locator("#filesmodal")
+        files_modal_visible = files_modal.count() > 0 and files_modal.first.is_visible()
+
+        backdrop = page.locator(".modal-backdrop.in, .modal-backdrop.show")
+        backdrop_visible = backdrop.count() > 0 and backdrop.first.is_visible()
+
+        if files_modal_visible:
+            close_files_modal_if_present(page)
+            files_modal_visible = files_modal.count() > 0 and files_modal.first.is_visible()
+
+        if not spinner_visible and not block_ui_visible and not files_modal_visible and not backdrop_visible:
+            return
+
+        page.wait_for_timeout(250)
+
+    raise RuntimeError("UI remained blocked by spinner/blockUI/modal for too long.")
+
+
+def resolve_attachment_file(program_title: str, pdf_dir: Path) -> Path | None:
+    title = normalize_text(program_title)
+
+    def exists(filename: str) -> Path | None:
+        candidate = pdf_dir / filename
+        return candidate if candidate.exists() else None
+
+    if "mpeak" in title:
+        return exists("UCSD mPEAK.pdf")
+    if "micbt" in title:
+        return exists("UCSD MICBT.pdf")
+    if "mbrp" in title:
+        return exists("UCSD MBRP TT.pdf")
+    if "deeper mindfulness" in title:
+        return exists("UCSD DeeperMindfulness.pdf")
+    if "mindfulness-based cognitive therapy" in title or "mbct" in title:
+        return exists("UCSD MBCT.pdf")
+    if "short course in msc" in title:
+        return exists("UCSD 6-wk SHORT COURSE IN MSC.pdf")
+    if "schc" in title:
+        return exists("UCSD 6-wk SCHC.pdf")
+    if "cct" in title:
+        return exists("UCSD CCT.pdf")
+    if "navigating life" in title:
+        return exists("UCSD 5-d NAVIGATING LIFE Ch.pdf")
+
+    if (
+        "mindful self-compassion" in title
+        or "8-week msc" in title
+        or "10-week live online msc" in title
+        or " msc " in f" {title} "
+    ):
+        return exists("UCSD MSC.pdf")
+
+    if "advanced" in title and "teacher training" in title and "mbsr" in title:
+        return exists("UCSD MBSR Advanced TTI.pdf")
+    if "mbsr tti" in title:
+        return exists("UCSD MBSR TTI.pdf")
+    if "10-week" in title and "mbsr" in title and "tt" in title:
+        return exists("UCSD 10-wk ONLINE MBSR TT.pdf")
+    if "mindfulness-based stress reduction" in title or "mbsr" in title:
+        return exists("UCSD MBSR.pdf")
+
+    return None
+
+
+def find_row_by_activity(page, title: str, from_date: str, to_date: str):
+    rows = page.locator("tr")
+    candidate = rows.filter(has_text=title).filter(has_text=from_date).filter(has_text=to_date)
+    if candidate.count() > 0:
+        return candidate.first
+
+    candidate = rows.filter(has_text=title).filter(has_text=from_date)
+    if candidate.count() > 0:
+        return candidate.first
+
+    candidate = rows.filter(has_text=title)
+    if candidate.count() > 0:
+        return candidate.first
+
+    return None
+
+
+def open_manage_attachments(page, row_locator, row_index: int | None = None):
+    attach_selectors = [
+        "div.ManageAttachments[activityid]",
+        "a:has-text('Manage Attachments')",
+        "button:has-text('Manage Attachments')",
+        "input[value='Manage Attachments']",
+    ]
+
+    for selector in attach_selectors:
+        action = row_locator.locator(selector)
+        if action.count() == 0:
+            continue
+
+        wait_for_ui_unblocked(page, timeout_ms=30000)
+        action.first.scroll_into_view_if_needed()
+        page.wait_for_timeout(400)
+
+        pages_before = len(page.context.pages)
+        action.first.click(timeout=10000)
+        page.wait_for_timeout(1000)
+
+        pages_after = len(page.context.pages)
+        if pages_after > pages_before:
+            popup_page = page.context.pages[-1]
+            popup_page.wait_for_load_state("domcontentloaded")
+            return popup_page
+
+        return page
+
+    if row_index is not None:
+        global_manage = page.locator("div.ManageAttachments[activityid]")
+        if global_manage.count() > row_index:
+            target = global_manage.nth(row_index)
+            wait_for_ui_unblocked(page, timeout_ms=30000)
+            target.scroll_into_view_if_needed()
+            page.wait_for_timeout(400)
+
+            pages_before = len(page.context.pages)
+            target.click(timeout=10000)
+            page.wait_for_timeout(1000)
+
+            pages_after = len(page.context.pages)
+            if pages_after > pages_before:
+                popup_page = page.context.pages[-1]
+                popup_page.wait_for_load_state("domcontentloaded")
+                return popup_page
+
+            return page
+
+    raise RuntimeError("Could not find 'Manage Attachments' action in row.")
+
+
+def upload_file_in_attachment_page(attachment_page, file_path: Path):
+    try:
+        attachment_page.wait_for_selector("#filesmodal", state="visible", timeout=15000)
+    except PlaywrightTimeoutError:
+        pass
+
+    contexts = [attachment_page] + attachment_page.frames
+
+    def context_has_selector(ctx, selector: str) -> bool:
+        try:
+            return ctx.locator(selector).count() > 0
+        except Exception:
+            return False
+
+    upload_ctx = None
+    started = time.time()
+    while time.time() - started < 30:
+        for ctx in contexts:
+            if (
+                context_has_selector(ctx, "#file-field")
+                or context_has_selector(ctx, "input[type='file']")
+                or context_has_selector(ctx, "#btnBrowse")
+            ):
+                upload_ctx = ctx
+                break
+        if upload_ctx is not None:
+            break
+        attachment_page.wait_for_timeout(300)
+
+    if upload_ctx is None:
+        raise RuntimeError("Could not locate browse or file input control.")
+
+    specific_file_input = upload_ctx.locator("#file-field")
+    if specific_file_input.count() > 0:
+        specific_file_input.first.set_input_files(str(file_path))
+    else:
+        file_input = upload_ctx.locator("input[type='file']")
+        if file_input.count() > 0:
+            file_input.first.set_input_files(str(file_path))
+        else:
+            browse_selectors = [
+                "#btnBrowse",
+                "button:has-text('Browse')",
+                "input[value='Browse']",
+                "a:has-text('Browse')",
+            ]
+            for selector in browse_selectors:
+                browse = upload_ctx.locator(selector)
+                if browse.count() == 0:
+                    continue
+                with attachment_page.expect_file_chooser(timeout=7000) as chooser_info:
+                    browse.first.click()
+                chooser_info.value.set_files(str(file_path))
+                break
+            else:
+                raise RuntimeError("Could not locate browse or file input control.")
+
+    upload_selectors = [
+        "#btnUpload",
+        "button:has-text('Upload')",
+        "input[value='Upload']",
+        "#upload",
+    ]
+    for selector in upload_selectors:
+        upload = upload_ctx.locator(selector)
+        if upload.count() > 0 and upload.first.is_visible():
+            upload.first.click()
+            attachment_page.wait_for_timeout(1500)
+            break
+    else:
+        raise RuntimeError("Could not find Upload button.")
+
+    done_selectors = [
+        "#submitComments",
+        "button#submitComments",
+        "button:has-text('Done Managing Files - Close Window')",
+        "button:has-text('Done managing files - close window')",
+        "input[value='Done Managing Files - Close Window']",
+        "input[value='Done managing files - close window']",
+        ".modal-footer button:has-text('Close')",
+        ".modal-footer input[value='Close']",
+    ]
+    done_clicked = False
+    done_contexts = [upload_ctx, attachment_page] + attachment_page.frames
+    for ctx in done_contexts:
+        for selector in done_selectors:
+            done = ctx.locator(selector)
+            if done.count() > 0 and done.first.is_visible():
+                done.first.click()
+                done_clicked = True
+                break
+        if done_clicked:
+            break
+
+    if not done_clicked:
+        raise RuntimeError("Could not find 'Done Managing Files - Close Window' button.")
+
+    try:
+        attachment_page.wait_for_selector("#filesmodal", state="hidden", timeout=15000)
+    except PlaywrightTimeoutError:
+        pass
+
+
+def run_attachment_uploads(page, rows: list[dict], start_row: int, pdf_dir: Path):
+    if not pdf_dir.exists():
+        raise FileNotFoundError(f"PDF directory not found: {pdf_dir}")
+
+    print(f"Starting attachment upload phase using PDFs from: {pdf_dir}")
+    for i, row in enumerate(rows, start=1):
+        if i < start_row:
+            continue
+
+        title = get_value(row, "title")
+        from_date = get_value(row, "from_date")
+        to_date = get_value(row, "to_date")
+        attachment_file = resolve_attachment_file(title, pdf_dir)
+
+        if attachment_file is None:
+            print(f"Row {i}: skipped (no identifier in title) -> {title}")
+            continue
+
+        wait_for_annual_reports_ready(page, timeout_ms=30000)
+        wait_for_ui_unblocked(page, timeout_ms=30000)
+        row_locator = find_row_by_activity(page, title, from_date, to_date)
+        if row_locator is None:
+            print(f"Row {i}: skipped (row not found on page) -> {title} [{from_date} - {to_date}]")
+            continue
+
+        print(f"Row {i}: uploading {attachment_file.name} for {title}")
+        attachment_page = open_manage_attachments(page, row_locator, row_index=i - 1)
+        upload_file_in_attachment_page(attachment_page, attachment_file)
+        if attachment_page != page:
+            try:
+                attachment_page.wait_for_timeout(800)
+                attachment_page.close()
+            except Exception:
+                pass
+
+        page.bring_to_front()
+        wait_for_ui_unblocked(page, timeout_ms=30000)
+        page.wait_for_timeout(1200)
+
+
 def fill_and_save_row(page, row: dict, row_number: int, default_criterion: str):
     title = get_value(row, "title")
     credits = get_value(row, "credits")
@@ -237,6 +547,21 @@ def main():
         default=1,
         help="1-based row number to start processing from.",
     )
+    parser.add_argument(
+        "--attachments-only",
+        action="store_true",
+        help="Skip Add Activity creation and only upload attachments from CSV rows.",
+    )
+    parser.add_argument(
+        "--upload-attachments",
+        action="store_true",
+        help="After Add Activity creation, upload attachments for matching rows.",
+    )
+    parser.add_argument(
+        "--pdf-dir",
+        default="UCSD_CFM",
+        help="Directory containing attachment PDF files.",
+    )
     args = parser.parse_args()
 
     csv_path = Path(args.csv)
@@ -264,15 +589,20 @@ def main():
 
         start_row = max(args.start_row, 1)
 
-        for i, row in enumerate(rows, start=1):
-            if i < start_row:
-                continue
-            print(f"Processing row {i}...")
-            fill_and_save_row(page, row, i, args.default_criterion)
+        if not args.attachments_only:
+            for i, row in enumerate(rows, start=1):
+                if i < start_row:
+                    continue
+                print(f"Processing row {i}...")
+                fill_and_save_row(page, row, i, args.default_criterion)
+
+        if args.upload_attachments or args.attachments_only:
+            pdf_dir = Path(args.pdf_dir)
+            run_attachment_uploads(page, rows, start_row, pdf_dir)
 
         print("All rows processed.")
         print("Review the entries in the browser before closing.")
-        page.wait_for_timeout(5000)
+        input("All rows processed. Press Enter to close browser...")
         context.close()
         browser.close()
 
